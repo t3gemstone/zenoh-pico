@@ -43,7 +43,7 @@ z_result_t _z_open_socket(const _z_string_t *locator, const _z_config_t *session
 }
 
 z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_config_t *session_cfg) {
-#if Z_FEATURE_LINK_TLS != 1
+#if Z_FEATURE_LINK_TLS != 1 && Z_FEATURE_LINK_QUIC != 1
     _ZP_UNUSED(session_cfg);
 #endif
     z_result_t ret = _Z_RES_OK;
@@ -78,6 +78,11 @@ z_result_t _z_open_link(_z_link_t *zl, const _z_string_t *locator, const _z_conf
 #if Z_FEATURE_LINK_TLS == 1
             if (_z_endpoint_tls_valid(&ep) == _Z_RES_OK) {
             ret = _z_new_link_tls(zl, &ep, session_cfg);
+        } else
+#endif
+#if Z_FEATURE_LINK_QUIC == 1
+            if (_z_endpoint_quic_valid(&ep) == _Z_RES_OK) {
+            ret = _z_new_link_quic(zl, &ep, session_cfg);
         } else
 #endif
         {
@@ -254,6 +259,10 @@ const _z_sys_net_socket_t *_z_link_get_socket(const _z_link_t *link) {
 #if Z_FEATURE_LINK_TLS == 1
         case _Z_LINK_TYPE_TLS:
             return &link->_socket._tls._sock;
+#endif
+#if Z_FEATURE_LINK_QUIC == 1
+        case _Z_LINK_TYPE_QUIC:
+            return &link->_socket._quic._sock;
 #endif
 #if Z_FEATURE_RAWETH_TRANSPORT == 1
         case _Z_LINK_TYPE_RAWETH:

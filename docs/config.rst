@@ -133,6 +133,58 @@ With `Z_FEATURE_LINK_TLS` enabled, configure TLS using the following keys:
 * `Z_CONFIG_TLS_CONNECT_CERTIFICATE_BASE64_KEY`: Base64-encoded client certificate.
 * `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY`: Set to `false`/`0`/`no`/`off` to skip CN/SAN hostname verification; defaults to enabled.
 
+QUIC
+----
+
+With `Z_FEATURE_LINK_QUIC` enabled, zenoh-pico can connect to a zenoh router or
+peer over QUIC, e.g. ``quic/192.168.1.10:7447``. It speaks the single stream
+variant of the zenoh QUIC link (ALPN ``zenoh``): one bidirectional stream that
+carries the same frames as TCP. Only connecting is supported, not listening.
+
+QUIC always uses TLS 1.3 and the server certificate is always verified, so a
+root CA must be given. The following keys can be given on the locator
+(``quic/host:port#root_ca_certificate=/path/ca.pem``) or, for every QUIC
+locator, in the session configuration:
+
+* `root_ca_certificate` / `Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY`: Path to the
+  root CA (PEM or DER) used to verify the server certificate.
+* `root_ca_certificate_base64` / `Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY`:
+  The same CA, base64 encoded (PEM or DER), for targets without a file system.
+* `verify_name_on_connect` / `Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY`: Set to
+  `false` to skip the check of the host name or IP address against the
+  certificate; defaults to enabled.
+
+The server may use an ECDSA (P-256, P-384) or RSA (RSA-PSS) certificate.
+
+The link is built on `ngtcp2 <https://github.com/ngtcp2/ngtcp2>`_ (QUIC, MIT),
+`picotls <https://github.com/h2o/picotls>`_ (TLS 1.3, MIT) and
+`Mbed TLS <https://github.com/Mbed-TLS/mbedtls>`_ 3.6 (crypto and X.509,
+Apache-2.0), the library of the TLS link. ``tools/quic/build-deps.sh`` fetches
+pinned versions and builds them as static libraries, for the host or a cross
+target::
+
+    tools/quic/build-deps.sh host /opt/zenoh-quic
+    cmake -B build -DZ_FEATURE_LINK_QUIC=1 -DZ_QUIC_DEPS_PREFIX=/opt/zenoh-quic
+
+It also builds ``ngtcp2_crypto_picotls`` on the Mbed TLS backend of picotls and
+writes the compile definitions zenoh-pico needs into
+``<prefix>/share/zenoh-pico-quic/deps.cmake`` (the Mbed TLS configuration must
+be the same in the libraries and in zenoh-pico). The ``ti-r5f`` target builds
+them for the TI AM67A main R5F, see ``examples/ti_am67a/README.md``.
+
+The datagrams use the UDP unicast functions of the platform, so
+`Z_FEATURE_LINK_UDP_UNICAST` must be enabled. The QUIC state is allocated with
+``malloc()``, which must be thread safe on the target. Mbed TLS takes its
+entropy from the platform (``/dev/urandom`` on Linux; an NV seed on targets
+without an RNG). Buffer sizes and timeouts can be changed with
+`Z_QUIC_RX_BUF_SIZE`, `Z_QUIC_TX_BUF_SIZE`, `Z_QUIC_MAX_UDP_PAYLOAD`,
+`Z_QUIC_POLL_MS` and `Z_QUIC_HANDSHAKE_TIMEOUT_MS`.
+
+QUIC datagrams are at least 1200 bytes. On a link with a smaller MTU they must
+be IP fragmented on the way to zenoh-pico, but zenohd (quinn) sends with the
+"don't fragment" bit and cannot send them there; see the relay in
+``examples/ti_am67a/README.md``.
+
 Scouting
 --------
 
@@ -237,4 +289,5 @@ The following options are here to reduce binary sizes for users that don't need 
 * `Z_FEATURE_LINK_SERIAL`: (DEFAULT: OFF) Toggle compilation of Serial link support.
 * `Z_FEATURE_LINK_SERIAL_USB`: (DEFAULT: OFF) Toggle compilation of Serial USB link support.
 * `Z_FEATURE_LINK_TLS`: (DEFAULT: OFF) Toggle compilation of TLS support.
+* `Z_FEATURE_LINK_QUIC`: (DEFAULT: OFF) Toggle compilation of QUIC client support (ngtcp2, picotls and Mbed TLS, built with `tools/quic/build-deps.sh`).
 * `Z_FEATURE_ADMIN_SPACE`: (DEFAULT: OFF) Toggle compilation of admin space API functions. This feature requires both `Z_FEATURE_UNSTABLE_API` and `Z_FEATURE_QUERYABLE`.

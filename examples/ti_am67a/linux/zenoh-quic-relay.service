@@ -1,0 +1,14 @@
+# UDP relay for the QUIC link of the main R5F, see zenoh-quic-relay.py.
+# Install: /usr/local/sbin/zenoh-quic-relay.py, /etc/systemd/system/.
+[Unit]
+Description=UDP relay for the zenoh QUIC link of the main R5F
+After=zenohd.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/sbin/zenoh-quic-relay.py 0.0.0.0:7449 127.0.0.1:7450
+Restart=always
+RestartSec=2
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target

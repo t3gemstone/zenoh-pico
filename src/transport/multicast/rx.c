@@ -372,10 +372,15 @@ static z_result_t _z_multicast_handle_join_inner(_z_transport_multicast_t *ztm, 
     // Check peer
     if (entry == NULL) {  // New peer
         // If the new node has less representing capabilities then we can't communicate
+        // Ignore the JOIN, like a JOIN with another protocol version above and
+        // like zenoh (Rust) does. Returning an error here made the read task
+        // fail and closed the whole multicast transport, so a single peer with
+        // a different batch size cut this node off from every other peer.
         if ((msg->_seq_num_res != Z_SN_RESOLUTION) || (msg->_req_id_res != Z_REQ_RESOLUTION) ||
             (msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {
-            _Z_INFO("Couldn't accept peer because distant node is incompatible config wise.");
-            _Z_ERROR_RETURN(_Z_ERR_TRANSPORT_OPEN_SN_RESOLUTION);
+            _Z_INFO("Ignoring JOIN from incompatible peer (batch size %u, expected %u)", (unsigned)msg->_batch_size,
+                    (unsigned)Z_BATCH_MULTICAST_SIZE);
+            return _Z_RES_OK;
         }
         // Initialize entry
         ztm->_peers = _z_transport_peer_multicast_slist_push_empty(ztm->_peers);

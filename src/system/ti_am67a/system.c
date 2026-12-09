@@ -14,7 +14,8 @@
 // Notes:
 //  - Memory is handled by the static pool allocator in mem_pool.c.
 //  - Time is derived from the FreeRTOS tick counter (no RTC available on bare-metal).
-//  - LWIP_RAND() is used for random numbers (provided by the lwIP port in the TI SDK).
+//  - Random numbers come from a xorshift64* generator seeded from the SoC's
+//    free-running global timestamp counter (GTC), see z_random_u32().
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -31,11 +32,60 @@
 #include "zenoh-pico/utils/logging.h"
 
 /*------------------ Random ------------------*/
+// The TI lwIP port defines LWIP_RAND() as rand(), which is never seeded: every
+// boot produced the same zenoh ZID (and, through lwIP, the same UDP source
+// port).  Two boards running the same firmware then collide in the zenoh
+// network, and a restarted R5F is mistaken for its own stale session.
+//
+// The seed is the WKUP GTC count.  The GTC runs at 200 MHz from SoC power-on
+// (it also drives the A53 generic timer), so its value when the R5F first asks
+// for a random number differs between boots and between boards.  Not suitable
+// for cryptography; there is no TRNG driver in the MCU+ SDK for this core.
+#define Z_TI_GTC_CFG1_BASE 0x00A90000UL  // CSL_WKUP_GTC0_GTC_CFG1_BASE
+#define Z_TI_GTC_CNTCV_LO 0x08UL         // CSL_GTC_CFG1_CNTCV_LO
+#define Z_TI_GTC_CNTCV_HI 0x0CUL         // CSL_GTC_CFG1_CNTCV_HI
+
+static uint64_t _z_rand_state = 0;
+
+static uint64_t _z_gtc_count(void) {
+    volatile const uint32_t *lo = (volatile const uint32_t *)(Z_TI_GTC_CFG1_BASE + Z_TI_GTC_CNTCV_LO);
+    volatile const uint32_t *hi = (volatile const uint32_t *)(Z_TI_GTC_CFG1_BASE + Z_TI_GTC_CNTCV_HI);
+    uint32_t h, l;
+    do {
+        h = *hi;
+        l = *lo;
+    } while (h != *hi);
+    return ((uint64_t)h << 32) | l;
+}
+
+static uint64_t _z_splitmix64(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
 uint8_t z_random_u8(void) { return (uint8_t)z_random_u32(); }
 
 uint16_t z_random_u16(void) { return (uint16_t)z_random_u32(); }
 
-uint32_t z_random_u32(void) { return LWIP_RAND(); }
+uint32_t z_random_u32(void) {
+    uint64_t x;
+    taskENTER_CRITICAL();
+    x = _z_rand_state;
+    if (x == 0) {
+        x = _z_splitmix64(_z_gtc_count() ^ (uint64_t)xTaskGetTickCount());
+        if (x == 0) {
+            x = 0x2545F4914F6CDD1DULL;
+        }
+    }
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    _z_rand_state = x;
+    taskEXIT_CRITICAL();
+    return (uint32_t)((x * 0x2545F4914F6CDD1DULL) >> 32);
+}
 
 uint64_t z_random_u64(void) {
     uint64_t ret = (uint64_t)z_random_u32();

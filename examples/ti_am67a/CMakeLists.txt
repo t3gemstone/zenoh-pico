@@ -185,6 +185,43 @@ else()
     set(_LINKER_CMD "${CMAKE_CURRENT_SOURCE_DIR}/linker/main_r5fss0-0.cmd.ld")
 endif()
 
+# ---- QUIC (optional) ---------------------------------------------------------
+#
+# With zenoh-pico built with -DZ_FEATURE_LINK_QUIC=1, -DZENOH_QUIC=ON makes the
+# examples connect to zenohd over QUIC. ZENOH_QUIC_CA_FILE is the root CA (PEM)
+# that signed the zenohd certificate; it is built into the firmware.
+set(_ZENOH_QUIC_DEFAULT OFF)
+if(Z_FEATURE_LINK_QUIC)
+    set(_ZENOH_QUIC_DEFAULT ON)
+endif()
+option(ZENOH_QUIC "Examples connect to zenohd over QUIC" ${_ZENOH_QUIC_DEFAULT})
+set(ZENOH_QUIC_CA_FILE "" CACHE FILEPATH "Root CA (PEM) of the zenohd QUIC certificate")
+set(ZENOH_QUIC_HEAP_SIZE "0x80000" CACHE STRING "C library heap with QUIC (ngtcp2, picotls, Mbed TLS)")
+if(ZENOH_QUIC)
+    if(NOT Z_FEATURE_LINK_QUIC)
+        message(FATAL_ERROR "ZENOH_QUIC needs zenoh-pico built with -DZ_FEATURE_LINK_QUIC=1")
+    endif()
+    if(NOT ZENOH_TI_AM67A_IPC)
+        message(STATUS "ZENOH_QUIC without IPC: set ZENOH_ROUTER_LOCATOR to the quic/ locator of zenohd")
+    endif()
+    if(NOT EXISTS "${ZENOH_QUIC_CA_FILE}")
+        message(FATAL_ERROR "ZENOH_QUIC: set ZENOH_QUIC_CA_FILE to the root CA (PEM) of the zenohd certificate")
+    endif()
+    # base64 of the PEM file, as zenoh's root_ca_certificate_base64.
+    execute_process(COMMAND base64 -w0 "${ZENOH_QUIC_CA_FILE}"
+                    OUTPUT_VARIABLE _quic_ca_b64 RESULT_VARIABLE _quic_ca_rc)
+    if(NOT _quic_ca_rc EQUAL 0)
+        message(FATAL_ERROR "ZENOH_QUIC: base64 failed on ${ZENOH_QUIC_CA_FILE}")
+    endif()
+    set(_ZENOH_QUIC_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/quic")
+    file(WRITE "${_ZENOH_QUIC_GEN_DIR}/zenoh_quic_ca.h.tmp"
+         "/* Generated from ${ZENOH_QUIC_CA_FILE} */\n"
+         "#define ZENOH_QUIC_CA_BASE64 \"${_quic_ca_b64}\"\n")
+    configure_file("${_ZENOH_QUIC_GEN_DIR}/zenoh_quic_ca.h.tmp" "${_ZENOH_QUIC_GEN_DIR}/zenoh_quic_ca.h" COPYONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ZENOH_QUIC_CA_FILE}")
+    message(STATUS "ZENOH_QUIC: examples use QUIC, CA ${ZENOH_QUIC_CA_FILE}, heap ${ZENOH_QUIC_HEAP_SIZE}")
+endif()
+
 # ---- Helper: create one example executable ----------------------------------
 #
 # add_ti_am67a_example(<name> <main_src>)
@@ -204,11 +241,19 @@ function(add_ti_am67a_example _name _main_src)
         )
     endif()
 
+    if(ZENOH_QUIC)
+        list(APPEND _net_srcs ${CMAKE_CURRENT_SOURCE_DIR}/common/zenoh_quic_platform.c)
+    endif()
+
     add_executable(${_name}
         ${_main_src}
         ${_net_srcs}
         ${_SYSCFG_SRCS}
     )
+    if(ZENOH_QUIC)
+        target_compile_definitions(${_name} PRIVATE ZENOH_QUIC)
+        target_include_directories(${_name} PRIVATE "${_ZENOH_QUIC_GEN_DIR}")
+    endif()
 
     add_dependencies(${_name} ti_am67a_syscfg)
 
@@ -282,6 +327,10 @@ function(add_ti_am67a_example _name _main_src)
         -Wl,--reread_libs
         ${_LINKER_CMD}
     )
+    if(ZENOH_QUIC)
+        # After the linker command file: overrides its --heap_size.
+        target_link_options(${_name} PRIVATE -Wl,--heap_size=${ZENOH_QUIC_HEAP_SIZE})
+    endif()
 
     add_dependencies(examples ${_name})
 endfunction()
@@ -318,6 +367,12 @@ add_ti_am67a_example(z_scout     z_scout.c)
 add_ti_am67a_example(z_queryable z_queryable.c)
 add_ti_am67a_example(z_get       z_get.c)
 add_ti_am67a_example(z_discover  z_discover.c)
+
+# z_multiboard: one firmware per board, each with its own node name
+# (key expressions t3/<name>/r5f/...). See README.md, "Several boards".
+set(ZENOH_NODE_NAME "o1" CACHE STRING "Node name of this board in z_multiboard key expressions")
+add_ti_am67a_example(z_multiboard z_multiboard.c)
+target_compile_definitions(z_multiboard PRIVATE ZENOH_NODE_NAME="${ZENOH_NODE_NAME}")
 add_ti_am67a_example(z_node      z_node.c)
 
 add_dependencies(z_node ti_am67a_idl_gen)

@@ -39,19 +39,27 @@ static z_result_t _zp_multicast_process_messages(_z_transport_multicast_t *ztm) 
     }
 
     // Wrap the main buffer to_read bytes
+    // A batch that cannot be decoded or processed is dropped, and the read
+    // task carries on.  Every peer of the group writes into this socket, so
+    // returning the error (which stops the read task and closes the transport)
+    // let one peer cut this node off from all the others.  This happens e.g.
+    // when a peer sends batches larger than Z_BATCH_MULTICAST_SIZE: the
+    // datagram is truncated to the receive buffer and fails to decode.
     _z_zbuf_t zbuf = _z_zbuf_view(&ztm->_common._zbuf, to_read);
     while (_z_zbuf_readable_len(&zbuf) > 0) {
         // Decode one session message
         _z_transport_message_t t_msg;
         ret = _z_transport_message_decode(&t_msg, &zbuf);
         if (ret != _Z_RES_OK) {
-            _Z_ERROR("Connection closed due to malformed message: %d", ret);
+            _Z_ERROR("Dropping malformed batch (%u bytes): %d", (unsigned)to_read, ret);
+            ret = _Z_RES_OK;
             break;
         }
 
         ret = _z_multicast_handle_transport_message(ztm, &t_msg, &ztm->_zbuf_addr);
         if (ret != _Z_RES_OK) {
             _Z_ERROR("Dropping message due to processing error: %d", ret);
+            ret = _Z_RES_OK;
             break;
         }
     }

@@ -35,17 +35,22 @@
  */
 
 #include "zenoh_net_init.h"
+
+#include "zenoh-pico/system/common/platform.h"
 #include "rpmsg_lwip_netif.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 /* FreeRTOS */
 #include "FreeRTOS.h"
 #include "semphr.h"
+#include "task.h"
 
 /* lwIP */
 #include "lwip/dhcp.h"
 #include "lwip/err.h"
+#include "lwip/etharp.h"
 #include "lwip/inet.h"
 #include "lwip/netif.h"
 #include "lwip/sys.h"
@@ -53,6 +58,16 @@
 
 /* TI DPL */
 #include <kernel/dpl/DebugP.h>
+
+/* How long to wait for the Linux side of rpmsg0 (RPMSG_NETIF_GW) to answer
+ * ARP, i.e. for `ip addr add 192.168.200.2/30 dev rpmsg0` to have run.
+ * rpmsg0 only appears on Linux after this firmware announces its endpoint, so
+ * the address is always configured slightly after the R5F is up.  Opening a
+ * zenoh session before that loses the first packets and z_open() fails. */
+#ifndef ZENOH_NET_GW_WAIT_MS
+#define ZENOH_NET_GW_WAIT_MS 30000U
+#endif
+#define ZENOH_NET_GW_POLL_MS 100U
 
 /* ---- Module state -------------------------------------------------------- */
 
@@ -105,6 +120,21 @@ static void _tcpip_init_done_cb(void *arg) {
     xSemaphoreGive(s_tcpip_done_sem);
 }
 
+/* Returns 1 once the Linux side answers ARP for the gateway address. */
+static int _gateway_resolved(const ip4_addr_t *gw) {
+    struct eth_addr *eth_ret = NULL;
+    const ip4_addr_t *ip_ret = NULL;
+    int found;
+
+    sys_lock_tcpip_core();
+    found = etharp_find_addr(&s_netif, gw, &eth_ret, &ip_ret) >= 0;
+    if (!found) {
+        (void)etharp_request(&s_netif, gw);
+    }
+    sys_unlock_tcpip_core();
+    return found;
+}
+
 /* ---- Public API ---------------------------------------------------------- */
 
 int zenoh_net_init(void) {
@@ -112,6 +142,10 @@ int zenoh_net_init(void) {
     s_tcpip_done_sem = xSemaphoreCreateBinaryStatic(&s_tcpip_done_sem_buf);
 
     /* Start lwIP tcpip_thread */
+    /* lwIP picks its first UDP source port with LWIP_RAND() == rand() in
+     * tcpip_init(); seed it so every boot uses a different port. */
+    srand((unsigned int)z_random_u32());
+
     tcpip_init(_tcpip_init_done_cb, NULL);
 
     /* Wait for netif to be added and IP set */
@@ -126,6 +160,24 @@ int zenoh_net_init(void) {
         DebugP_log("[zenoh_net_rpmsg] Linux peer not ready within %u ms\r\n",
                    (unsigned)ZENOH_NET_DHCP_TIMEOUT_MS);
         return ZENOH_NET_ERR_TIMEOUT;
+    }
+
+    /* Wait until Linux has configured its end of the link */
+    ip4_addr_t gw;
+    ip4addr_aton(RPMSG_NETIF_GW, &gw);
+    uint32_t waited = 0U;
+    while (!_gateway_resolved(&gw)) {
+        if (waited >= ZENOH_NET_GW_WAIT_MS) {
+            DebugP_log("[zenoh_net_rpmsg] %s did not answer ARP within %u ms, continuing\r\n",
+                       RPMSG_NETIF_GW, (unsigned)ZENOH_NET_GW_WAIT_MS);
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(ZENOH_NET_GW_POLL_MS));
+        waited += ZENOH_NET_GW_POLL_MS;
+    }
+    if (waited < ZENOH_NET_GW_WAIT_MS) {
+        DebugP_log("[zenoh_net_rpmsg] Linux side %s reachable after %u ms\r\n",
+                   RPMSG_NETIF_GW, (unsigned)waited);
     }
 
     DebugP_log("[zenoh_net_rpmsg] Network ready (IP: %s)\r\n",

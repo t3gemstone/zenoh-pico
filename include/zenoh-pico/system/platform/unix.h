@@ -51,6 +51,9 @@ typedef struct {
 #if Z_FEATURE_LINK_TLS == 1
     void *_tls_sock;  // Pointer to _z_tls_socket_t
 #endif
+#if Z_FEATURE_LINK_QUIC == 1
+    void *_quic_conn;  // Pointer to _z_quic_conn_t
+#endif
 } _z_sys_net_socket_t;
 
 typedef struct {

@@ -73,6 +73,22 @@ set(Z_FEATURE_LINK_TCP 0 CACHE STRING "TCP disabled on ti_am67a (no unistd.h)" F
 set(Z_FEATURE_LINK_TLS 0 CACHE STRING "TLS disabled on ti_am67a" FORCE)
 set(Z_FEATURE_LINK_WS  0 CACHE STRING "WS disabled on ti_am67a" FORCE)
 
+# IPC mode: the RPMsg virtual Ethernet link has an IP MTU of 478 bytes
+# (496-byte RPMsg payload - Ethernet header). Keep every zenoh batch inside
+# a single frame (478 - 20 IP - 8 UDP = 450) so that zenoh fragments large
+# messages itself instead of relying on IP fragmentation:
+#   - Linux's default fq_codel qdisc hashes non-first IP fragments (no UDP
+#     ports) into a different flow, which can reorder them against the
+#     following datagram; zenoh-pico then drops the whole message as out of
+#     order.
+#   - No lwIP IP reassembly buffers are needed on the R5F.
+# The peer (zenohd) adopts the smaller batch size during session setup.
+# Only a default: -DBATCH_UNICAST_SIZE=... / -DBATCH_MULTICAST_SIZE=... win.
+if(ZENOH_TI_AM67A_IPC)
+    set(BATCH_UNICAST_SIZE 450 CACHE STRING "Maximum unicast batch size (RPMsg MTU)")
+    set(BATCH_MULTICAST_SIZE 450 CACHE STRING "Maximum multicast batch size (RPMsg MTU)")
+endif()
+
 # Bare-metal target: static library only.
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Static only on ti_am67a" FORCE)
 

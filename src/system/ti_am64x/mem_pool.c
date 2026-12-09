@@ -12,11 +12,12 @@
 //   Class 0 —   64 B/block × 256 blocks =  16 KB  (small strings, key-exprs)
 //   Class 1 —  256 B/block ×  64 blocks =  16 KB  (endpoint, addrinfo)
 //   Class 2 — 1024 B/block ×  32 blocks =  32 KB  (transport state, session)
-//   Class 3 — 4096 B/block ×   8 blocks =  32 KB  (I/O buffers, Z_BATCH_*_SIZE)
+//   Class 3 — 4104 B/block ×   8 blocks =  32 KB  (I/O buffers, Z_BATCH_*_SIZE,
+//             defragmentation buffer; see Z_POOL_C3_BLOCK_SIZE)
 //   Total: 96 KB (tunable)
 //
 // Thread safety: FreeRTOS taskENTER_CRITICAL / taskEXIT_CRITICAL.
-// Falls back to pvPortMalloc for allocations that exceed 4092 B (rare, logged).
+// Falls back to pvPortMalloc for allocations that do not fit a class (rare, logged).
 
 #include "zenoh-pico/system/platform.h"
 #include "zenoh-pico/system/platform/ti_am64x/mem_pool.h"
@@ -42,7 +43,7 @@
 #define Z_POOL_C2_COUNT 32   /* 1024 B blocks */
 #endif
 #ifndef Z_POOL_C3_COUNT
-#define Z_POOL_C3_COUNT 8    /* 4096 B blocks */
+#define Z_POOL_C3_COUNT 8    /* Z_POOL_C3_BLOCK_SIZE blocks */
 #endif
 
 #define Z_POOL_CLASS_COUNT 4U
@@ -60,14 +61,40 @@ typedef struct {
 #define Z_POOL_HDR_SIZE ((size_t)sizeof(_z_pool_hdr_t))  /* 4 */
 
 /*------------------------------------------------------------------
+ * Largest class: must hold the largest single allocation zenoh-pico
+ * makes, i.e. the defragmentation buffer (Z_FRAG_MAX_SIZE) and the
+ * batch buffers (Z_BATCH_*_SIZE), *plus* the block header.  With a
+ * plain 4096 B block only 4092 B are usable, so the 4096 B
+ * defragmentation buffer fell through to pvPortMalloc, which fails on
+ * the default FreeRTOS heap: every fragmented message then closed the
+ * session ("Not enough memory to allocate transport defragmentation
+ * buffer").
+ *------------------------------------------------------------------*/
+#define _Z_POOL_MAX(a, b) (((a) > (b)) ? (a) : (b))
+#ifndef Z_POOL_C3_BLOCK_SIZE
+#define Z_POOL_C3_BLOCK_SIZE                                                                          \
+    (((_Z_POOL_MAX(_Z_POOL_MAX(4096, Z_FRAG_MAX_SIZE), _Z_POOL_MAX(Z_BATCH_UNICAST_SIZE, Z_BATCH_MULTICAST_SIZE)) + \
+       Z_POOL_HDR_SIZE) + 7U) & ~(size_t)7U)
+#endif
+_Static_assert(Z_POOL_C3_BLOCK_SIZE - Z_POOL_HDR_SIZE >= Z_FRAG_MAX_SIZE,
+               "largest pool class must hold the defragmentation buffer");
+_Static_assert(Z_POOL_C3_BLOCK_SIZE - Z_POOL_HDR_SIZE >= Z_BATCH_UNICAST_SIZE,
+               "largest pool class must hold a unicast batch");
+
+/* Heap-fallback blocks: class_idx = 0xFF and the requested size is kept
+ * in the 24-bit _pad field so that z_realloc() copies the right amount. */
+#define Z_POOL_FALLBACK_IDX 0xFFU
+#define Z_POOL_FALLBACK_MAX_SIZE 0xFFFFFFU
+
+/*------------------------------------------------------------------
  * Block sizes (total, including header)
  *------------------------------------------------------------------*/
-static const size_t _z_pool_block_size[Z_POOL_CLASS_COUNT] = {64, 256, 1024, 4096};
+static const size_t _z_pool_block_size[Z_POOL_CLASS_COUNT] = {64, 256, 1024, Z_POOL_C3_BLOCK_SIZE};
 static const size_t _z_pool_data_size[Z_POOL_CLASS_COUNT] = {
-    64 - Z_POOL_HDR_SIZE,    /* 60 */
-    256 - Z_POOL_HDR_SIZE,   /* 252 */
-    1024 - Z_POOL_HDR_SIZE,  /* 1020 */
-    4096 - Z_POOL_HDR_SIZE,  /* 4092 */
+    64 - Z_POOL_HDR_SIZE,                    /* 60 */
+    256 - Z_POOL_HDR_SIZE,                   /* 252 */
+    1024 - Z_POOL_HDR_SIZE,                  /* 1020 */
+    Z_POOL_C3_BLOCK_SIZE - Z_POOL_HDR_SIZE,  /* 4100 with the default config */
 };
 
 /*------------------------------------------------------------------
@@ -76,7 +103,7 @@ static const size_t _z_pool_data_size[Z_POOL_CLASS_COUNT] = {
 static uint8_t _z_pool_mem0[Z_POOL_C0_COUNT][64]   __attribute__((aligned(8)));
 static uint8_t _z_pool_mem1[Z_POOL_C1_COUNT][256]  __attribute__((aligned(8)));
 static uint8_t _z_pool_mem2[Z_POOL_C2_COUNT][1024] __attribute__((aligned(8)));
-static uint8_t _z_pool_mem3[Z_POOL_C3_COUNT][4096] __attribute__((aligned(8)));
+static uint8_t _z_pool_mem3[Z_POOL_C3_COUNT][Z_POOL_C3_BLOCK_SIZE] __attribute__((aligned(8)));
 
 static uint8_t *const _z_pool_base[Z_POOL_CLASS_COUNT] = {
     &_z_pool_mem0[0][0],
@@ -168,11 +195,20 @@ void *z_malloc(size_t size) {
     _z_pool_fallback_count++;
     taskEXIT_CRITICAL();
 
+    if (size > Z_POOL_FALLBACK_MAX_SIZE) {
+        _Z_ERROR("zenoh-pico z_malloc: %u B is too large", (unsigned)size);
+        return NULL;
+    }
     void *ptr = pvPortMalloc(size + Z_POOL_HDR_SIZE);
     if (ptr != NULL) {
-        ((_z_pool_hdr_t *)ptr)->class_idx = 0xFF;
+        _z_pool_hdr_t *hdr = (_z_pool_hdr_t *)ptr;
+        hdr->class_idx = Z_POOL_FALLBACK_IDX;
+        hdr->_pad[0] = (uint8_t)(size & 0xFFU);
+        hdr->_pad[1] = (uint8_t)((size >> 8) & 0xFFU);
+        hdr->_pad[2] = (uint8_t)((size >> 16) & 0xFFU);
         return ((uint8_t *)ptr) + Z_POOL_HDR_SIZE;
     }
+    _Z_ERROR("zenoh-pico z_malloc: heap fallback of %u B failed", (unsigned)size);
     return NULL;
 }
 
@@ -187,7 +223,7 @@ void z_free(void *ptr) {
     uint8_t *blk  = (uint8_t *)ptr - Z_POOL_HDR_SIZE;
     uint8_t  cidx = ((_z_pool_hdr_t *)blk)->class_idx;
 
-    if (cidx == 0xFF) {
+    if (cidx == Z_POOL_FALLBACK_IDX) {
         vPortFree(blk);
         return;
     }
@@ -221,7 +257,14 @@ void *z_realloc(void *ptr, size_t new_size) {
 
     uint8_t *blk      = (uint8_t *)ptr - Z_POOL_HDR_SIZE;
     uint8_t  cidx     = ((_z_pool_hdr_t *)blk)->class_idx;
-    size_t   old_data = (cidx < Z_POOL_CLASS_COUNT) ? _z_pool_data_size[cidx] : new_size;
+    size_t   old_data;
+    if (cidx < Z_POOL_CLASS_COUNT) {
+        old_data = _z_pool_data_size[cidx];
+    } else {
+        /* heap fallback: requested size stored by z_malloc() */
+        const uint8_t *pad = ((_z_pool_hdr_t *)blk)->_pad;
+        old_data = (size_t)pad[0] | ((size_t)pad[1] << 8) | ((size_t)pad[2] << 16);
+    }
 
     void *new_ptr = z_malloc(new_size);
     if (new_ptr == NULL) {

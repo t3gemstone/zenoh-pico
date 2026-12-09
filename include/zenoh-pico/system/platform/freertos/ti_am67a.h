@@ -79,6 +79,9 @@ typedef struct {
         int _socket;
 #endif
     };
+#if Z_FEATURE_LINK_QUIC == 1
+    void *_quic_conn;  // _z_quic_conn_t, read through copies of the socket
+#endif
 } _z_sys_net_socket_t;
 
 typedef struct {

@@ -336,6 +336,7 @@ set(Z_FEATURE_LINK_WS 0 CACHE STRING "Toggle WebSocket links")
 set(Z_FEATURE_LINK_SERIAL 0 CACHE STRING "Toggle Serial links")
 set(Z_FEATURE_LINK_SERIAL_USB 0 CACHE STRING "Toggle Serial USB links")
 set(Z_FEATURE_LINK_TLS 0 CACHE STRING "Toggle TLS links")
+set(Z_FEATURE_LINK_QUIC 0 CACHE STRING "Toggle QUIC links (client, ngtcp2 + picotls + Mbed TLS, see tools/quic)")
 set(Z_FEATURE_SCOUTING 1 CACHE STRING "Toggle UDP scouting")
 set(Z_FEATURE_LINK_UDP_MULTICAST 1 CACHE STRING "Toggle UDP multicast links")
 set(Z_FEATURE_LINK_UDP_UNICAST 1 CACHE STRING "Toggle UDP unicast links")
@@ -535,6 +536,46 @@ if(Z_FEATURE_LINK_TLS)
   endif()
 endif()
 
+# QUIC support via ngtcp2 + picotls + Mbed TLS (client side, single stream "zenoh" ALPN)
+if(Z_FEATURE_LINK_QUIC)
+  if(NOT Z_FEATURE_LINK_UDP_UNICAST)
+    message(FATAL_ERROR "Z_FEATURE_LINK_QUIC needs Z_FEATURE_LINK_UDP_UNICAST=1")
+  endif()
+  # ngtcp2 for QUIC, picotls for TLS 1.3 and Mbed TLS 3.6 for the crypto and
+  # the X.509 checks. Build them with tools/quic/build-deps.sh and pass its
+  # prefix as Z_QUIC_DEPS_PREFIX (or in CMAKE_PREFIX_PATH on a host build).
+  set(Z_QUIC_DEPS_PREFIX "" CACHE PATH "Install prefix of tools/quic/build-deps.sh")
+  set(_quic_hints)
+  if(Z_QUIC_DEPS_PREFIX)
+    set(_quic_hints HINTS "${Z_QUIC_DEPS_PREFIX}" NO_CMAKE_FIND_ROOT_PATH)
+  endif()
+  find_file(QUIC_DEPS_CMAKE share/zenoh-pico-quic/deps.cmake ${_quic_hints})
+  if(NOT QUIC_DEPS_CMAKE)
+    message(FATAL_ERROR "Z_FEATURE_LINK_QUIC: build the libraries with tools/quic/build-deps.sh "
+                        "and set Z_QUIC_DEPS_PREFIX (or CMAKE_PREFIX_PATH) to its prefix")
+  endif()
+  include(${QUIC_DEPS_CMAKE})
+  get_filename_component(_quic_prefix "${QUIC_DEPS_CMAKE}/../../.." ABSOLUTE)
+  set(QUIC_INCLUDE_DIRS "${_quic_prefix}/include")
+  set(QUIC_LINK_LIBRARIES)
+  foreach(_quic_lib ngtcp2_crypto_picotls_mbedtls ngtcp2 picotls-mbedtls picotls-core mbedx509 mbedcrypto)
+    string(MAKE_C_IDENTIFIER "QUIC_LIB_${_quic_lib}" _quic_var)
+    find_library(${_quic_var} NAMES ${_quic_lib} HINTS "${_quic_prefix}/lib" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+    if(NOT ${_quic_var})
+      message(FATAL_ERROR "Z_FEATURE_LINK_QUIC: ${_quic_lib} not found in ${_quic_prefix}/lib")
+    endif()
+    list(APPEND QUIC_LINK_LIBRARIES ${${_quic_var}})
+  endforeach()
+  message(STATUS "QUIC: ngtcp2 + picotls + Mbed TLS from ${_quic_prefix} (${ZP_QUIC_DEPS_TARGET})")
+  foreach(_quic_target ${Libname}_static ${Libname}_shared)
+    if(TARGET ${_quic_target})
+      target_include_directories(${_quic_target} PUBLIC ${QUIC_INCLUDE_DIRS})
+      target_link_libraries(${_quic_target} PUBLIC ${QUIC_LINK_LIBRARIES})
+      target_compile_definitions(${_quic_target} PUBLIC ${ZP_QUIC_DEPS_DEFINITIONS})
+    endif()
+  endforeach()
+endif()
+
 file(GLOB_RECURSE Sources
   "src/api/*.c"
   "src/collections/*.c"
@@ -560,6 +601,7 @@ list(APPEND Sources
   "${PROJECT_SOURCE_DIR}/src/link/transport/udp/address.c"
   "${PROJECT_SOURCE_DIR}/src/link/transport/upper/serial_protocol.c"
   "${PROJECT_SOURCE_DIR}/src/link/transport/upper/tls_stream.c"
+  "${PROJECT_SOURCE_DIR}/src/link/transport/upper/quic_stream.c"
 )
 list(APPEND Sources ${_zp_platform_sources})
 

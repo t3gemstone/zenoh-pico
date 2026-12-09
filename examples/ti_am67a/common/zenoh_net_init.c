@@ -19,6 +19,9 @@
 
 #include "zenoh_net_init.h"
 
+#include "zenoh-pico/system/common/platform.h"
+
+#include <stdlib.h>
 #include <string.h>
 
 /* FreeRTOS */
@@ -136,6 +139,10 @@ int zenoh_net_init(void) {
 #endif
 
     /* Start lwIP tcpip_thread; _tcpip_init_done_cb runs inside that thread */
+    /* lwIP picks its first UDP source port with LWIP_RAND() == rand() in
+     * tcpip_init(); seed it so every boot uses a different port. */
+    srand((unsigned int)z_random_u32());
+
     tcpip_init(_tcpip_init_done_cb, NULL);
 
     /* Wait for netif open + DHCP start (or static IP assignment) to complete */

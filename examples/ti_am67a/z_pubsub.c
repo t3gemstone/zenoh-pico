@@ -34,20 +34,8 @@
 #include "zenoh-pico/system/platform/ti_am67a/mem_pool.h"
 #include "zenoh_net_init.h"
 
-/* ---- Session mode ---------------------------------------------------------
- * CLIENT_OR_PEER  0 = client (connects to router via TCP/UDP unicast)
- *                 1 = peer   (UDP multicast, no router needed) — DEFAULT
- */
-#define CLIENT_OR_PEER  1
-#if CLIENT_OR_PEER == 0
-#define ZENOH_MODE     "client"
-#define ZENOH_LOCATOR  "tcp/192.168.1.100:7447"
-#elif CLIENT_OR_PEER == 1
-#define ZENOH_MODE     "peer"
-#define ZENOH_LOCATOR  "udp/224.0.0.224:7446"
-#else
-#error "CLIENT_OR_PEER must be 0 (client) or 1 (peer)"
-#endif
+/* Session mode and locator: see common/zenoh_session_config.h */
+#include "zenoh_session_config.h"
 
 /* ---- Configuration -------------------------------------------------------- */
 #define PUB_KEYEXPR    "t3/pubsub/tx"
@@ -121,6 +109,12 @@ static void pub_task(void *arg) {
 
         if ((idx % PUB_POOL_STAT_N) == (PUB_POOL_STAT_N - 1U)) {
             z_mem_pool_print_stats();
+#if defined(ZENOH_QUIC)
+            size_t hfree, hmin, hlargest;
+            zp_quic_heap_stats(&hfree, &hmin, &hlargest);
+            DebugP_log("[z_pubsub] C heap: free %u, lowest %u, largest block %u\r\n", (unsigned)hfree,
+                       (unsigned)hmin, (unsigned)hlargest);
+#endif
         }
 
         vTaskDelay(pdMS_TO_TICKS(PUB_PERIOD_MS));
@@ -186,17 +180,7 @@ void freertos_main(void *arg) {
     xTaskCreateStatic(sub_task, "z_pubsub_sub", SUB_TASK_STACK,
                       NULL, configMAX_PRIORITIES - 2, gSubTaskStack, &gSubTaskObj);
 
-    z_owned_config_t cfg;
-    z_config_default(&cfg);
-    zp_config_insert(z_loan_mut(cfg), Z_CONFIG_MODE_KEY, ZENOH_MODE);
-#if CLIENT_OR_PEER == 0
-    zp_config_insert(z_loan_mut(cfg), Z_CONFIG_CONNECT_KEY, ZENOH_LOCATOR);
-#else
-    zp_config_insert(z_loan_mut(cfg), Z_CONFIG_LISTEN_KEY, ZENOH_LOCATOR);
-#endif
-
-    if (z_open(&gs_session, z_move(cfg), NULL) < 0) {
-        DebugP_log("[z_pubsub] z_open failed\r\n");
+    if (zenoh_session_open(&gs_session, "[z_pubsub]") < 0) {
         vTaskDelete(NULL);
         return;
     }

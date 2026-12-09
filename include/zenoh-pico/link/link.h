@@ -35,6 +35,10 @@
 #include "zenoh-pico/link/transport/tls_stream.h"
 #endif
 
+#if Z_FEATURE_LINK_QUIC == 1
+#include "zenoh-pico/link/transport/quic_stream.h"
+#endif
+
 #include "zenoh-pico/utils/result.h"
 
 #ifdef __cplusplus
@@ -112,6 +116,7 @@ enum _z_link_type_e {
     _Z_LINK_TYPE_WS,
     _Z_LINK_TYPE_TLS,
     _Z_LINK_TYPE_RAWETH,
+    _Z_LINK_TYPE_QUIC,
 };
 
 typedef struct _z_link_t {
@@ -135,6 +140,9 @@ typedef struct _z_link_t {
 #endif
 #if Z_FEATURE_LINK_TLS == 1
         _z_tls_socket_t _tls;
+#endif
+#if Z_FEATURE_LINK_QUIC == 1
+        _z_quic_socket_t _quic;
 #endif
 #if Z_FEATURE_RAWETH_TRANSPORT == 1
         _z_raweth_socket_t _raweth;
